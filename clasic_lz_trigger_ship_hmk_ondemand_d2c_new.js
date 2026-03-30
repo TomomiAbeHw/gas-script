@@ -1,7 +1,28 @@
+/*
+ * * 【主な流れ】
+ * 1. 同時実行制御と環境チェック (VPN/作業中フラグ)
+ * 2. スプレッドシートから対象注文IDを取得
+ * 3. NetSuiteから「注文内容」と「在庫SKU/ロット」を取得
+ * 4. 加工データの抽出・判定
+ *    - 刺繍（text項目）からロゴ/ネーム判定
+ *    - 丈上げ（length_up）の有無判定
+ *    - API送信用のpayloadデータを生成
+ * 5. PHP API連携（加工指示IDの採番）
+ *    - 明細単位で加工指示IDを取得
+ *    - transaction_line_id をキーにして明細と紐付け
+ * 6. 出荷データ（ロジザード用JSON）の生成
+ *    - ヘッダ情報の設定（配送先、金額、支払方法など）
+ *    - 明細情報の生成（商品、数量、単価）
+ *    - 加工有無によるフラグ設定（ASSIGN_GROUP1）
+ *    - 加工指示IDを明細およびヘッダに設定
+ * 7. 各種指示書CSVの生成
+ */
+
 let strTranId = "Unknown";
 //店舗在庫　出荷予定作成
 function clasicLzTriggerShipHmkOndemandD2cNew() {
-  //ログ・同時実行しないようにする
+  // --- 実行環境のガード ---
+  //ログ・同時実行しないようにする。二重実行防止
   //作業中かどうか、作業中でなければ作業中という文字を書き込む
   abortIfSomeoneWorking();
   markNowWorking();
@@ -10,13 +31,17 @@ function clasicLzTriggerShipHmkOndemandD2cNew() {
   //明示的にVPNに接続しているかを確認
   if (!mainWithVpnCheck()) return;
 
+  // --- NetSuite API 接続設定 ---
+  // SuiteQL（SQLライクな検索）用のエンドポイント
   strBaseURL =
     "https://6234719.suitetalk.api.netsuite.com/services/rest/query/v1/suiteql";
   // strBaseURL = "https://6234719-sb1.suitetalk.api.netsuite.com/services/rest/query/v1/suiteql";
 
+  // 配送先住所などの「レコード」を直接取得するためのエンドポイント
   strShippingAddressBaseURL =
     "https://6234719.suitetalk.api.netsuite.com/services/rest/record/v1/salesOrder/";
 
+  // --- スプレッドシートからの入力取得 ---
   strMessageBody = "";
   LimitCount = 1000;
   LstURL = [];
@@ -42,6 +67,7 @@ function clasicLzTriggerShipHmkOndemandD2cNew() {
   // #荷主IDのプレフィックス
   // const strSlipPrefix = "bat_addodr_"
 
+  // --- 各種識別子・ファイル名の生成 ---
   // 日付関連
   const today = new Date();
   const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
@@ -80,90 +106,112 @@ function clasicLzTriggerShipHmkOndemandD2cNew() {
   // #丈上データ
   let LstLengthUp = [];
   // #丈上加工明細ファイルのパス
-  const strLengthUpFilePath = "./lengthup_";
+  // const strLengthUpFilePath = "./lengthup_";
 
+  // 日付文字列（YYYYMMDDHHMM）
+  const strTimestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMddHHmm");
+
+  // 各ファイル名のベース
+  const strLengthUpFile = "lengthup_" + strTimestamp + ".csv";
+  const strEmbLogoFile = "embroidery_logo_" + strTimestamp + ".csv";
+  const strEmbNameFile = "embroidery_name_" + strTimestamp + ".csv";
+
+  // --- ロジザード送信データの「雛形」定義 ---
   // 出荷予定json
+  // 出荷ヘッダー（注文全体の共通情報）
   const ObjShipBase = {
-    OWNER_ID: "1",
-    AREA_ID: "1",
-    ORDER_SHIP_SLIP: "移動番号",
-    CUST_ID: "1",
+    //テスト用
+    OWNER_ID: strOwnerID,
+    AREA_ID: strAreaID,
+    ORDER_SHIP_SLIP: "", // 後で「bat_addodr_ + 内部ID」で生成
+    //卸登録用
+    // OWNER_ID: "1",
+    // AREA_ID: "1",
+    DUTIES_TYP_ID: "9",
+    CUST_ID: "10000",
+    BRANCH_ID: "1000",
+
+    //本番用(通販)
+    // OWNER_ID: "1",
+    // AREA_ID: "1",
+    // ORDER_SHIP_SLIP: "移動番号",
+    // CUST_ID: "1",
     SHIP_DATE: "",
     ORDER_DATE: "",
-    TRSP_SFTW_ID: "1",
-    DELIVERY_DATE: "",
-    DELIVERY_TIME_ZONE_ID: "",
-    RESULT_TYP_ID: "",
-    PAYMENT_ID: "",
-    TRSP_WAY_ID: "",
-    TRSP_NAME: "",
-    TRSP_COUNTRY_CODE: "JPN",
-    TRSP_POSTCODE: "",
-    TRSP_PREFECT: "",
-    TRSP_ADDR1: "",
-    TRSP_ADDR2: "",
-    TRSP_ADDR3: "",
-    TRSP_PHONE_NUM: "",
-    TRSP_FAX_NUM: "",
-    TRSP_E_MAIL: "",
-    TRSP_COPNY_NAME: "",
-    TRSP_POST: "",
-    BOX_QTY: "",
-    TRSP_PRINT1: "",
-    TRSP_PRINT2: "",
-    TRSP_PRINT3: "",
-    SHIP_STOP_STATUS: "",
-    SITE_ORDER_SLIP: "",
-    PRIORITY_FLG: "",
-    REQUEST_DATE: "",
-    REQUEST_TIME: "",
-    CLIENT_ID: "",
-    POSTAGE: "",
-    HANDED_FEE: "",
-    TAX: "",
-    POINT_USE_PRICE: "",
-    POINT_STATUS: "",
-    ACQ_POINT: "",
-    USE_POINT: "",
-    TOTAL_POINT: "",
-    COUPON_PRICE: "",
-    BUY_PRICE_TOTAL: "",
-    PAYMENT_WAY: "",
-    CSGR_APP_TYP: "",
-    BUYER_NAME: "",
-    BUYER_COUNTRY_CODE: "",
-    BUYER_POSTAL_CODE: "",
-    BUYER_PREFECT: "",
-    BUYER_ADDR1: "",
-    BUYER_ADDR2: "",
-    BUYER_ADDR3: "",
-    BUYER_COPNY_NAME: "",
-    BUYER_PHONE_NUM: "",
-    BUYER_E_MAIL: "",
-    CLIENT_COMMENT: "",
-    RECEIPT_FLG: "",
-    RECEIPT_NAME: "",
-    GIFT_FLG: "",
-    GIFT_MSG: "",
-    TDL_PAPER: "",
-    DLV_HEAD_COMMENT: "",
-    DLV_FOOT_COMMENT: "",
-    DLV_PRT_HEAD1: "",
-    DLV_PRT_HEAD2: "",
-    AREA_REMARKS: "",
-    PICK_PRT_HEAD1: "",
-    PICK_PRT_HEAD2: "",
-    HEAD_RSV_COL001: "",
-    HEAD_RSV_COL002: "",
-    HEAD_RSV_COL003: "",
-    HEAD_RSV_COL004: "",
-    HEAD_RSV_COL005: "",
-    HEAD_RSV_COL006: "",
-    HEAD_RSV_COL007: "",
-    HEAD_RSV_COL008: "",
-    HEAD_RSV_COL009: "",
-    HEAD_RSV_COL010: "",
-    ACTION: "1",
+    // TRSP_SFTW_ID: "1",
+    // DELIVERY_DATE: "",
+    // DELIVERY_TIME_ZONE_ID: "",
+    // RESULT_TYP_ID: "",
+    // PAYMENT_ID: "",
+    // TRSP_WAY_ID: "",
+    // TRSP_NAME: "",
+    // TRSP_COUNTRY_CODE: "JPN",
+    // TRSP_POSTCODE: "",
+    // TRSP_PREFECT: "",
+    // TRSP_ADDR1: "",
+    // TRSP_ADDR2: "",
+    // TRSP_ADDR3: "",
+    // TRSP_PHONE_NUM: "",
+    // TRSP_FAX_NUM: "",
+    // TRSP_E_MAIL: "",
+    // TRSP_COPNY_NAME: "",
+    // TRSP_POST: "",
+    // BOX_QTY: "",
+    // TRSP_PRINT1: "",
+    // TRSP_PRINT2: "",
+    // TRSP_PRINT3: "",
+    // SHIP_STOP_STATUS: "",
+    // SITE_ORDER_SLIP: "",
+    // PRIORITY_FLG: "",
+    // REQUEST_DATE: "",
+    // REQUEST_TIME: "",
+    // CLIENT_ID: "",
+    // POSTAGE: "",
+    // HANDED_FEE: "",
+    // TAX: "",
+    // POINT_USE_PRICE: "",
+    // POINT_STATUS: "",
+    // ACQ_POINT: "",
+    // USE_POINT: "",
+    // TOTAL_POINT: "",
+    // COUPON_PRICE: "",
+    // BUY_PRICE_TOTAL: "",
+    // PAYMENT_WAY: "",
+    // CSGR_APP_TYP: "",
+    // BUYER_NAME: "",
+    // BUYER_COUNTRY_CODE: "",
+    // BUYER_POSTAL_CODE: "",
+    // BUYER_PREFECT: "",
+    // BUYER_ADDR1: "",
+    // BUYER_ADDR2: "",
+    // BUYER_ADDR3: "",
+    // BUYER_COPNY_NAME: "",
+    // BUYER_PHONE_NUM: "",
+    // BUYER_E_MAIL: "",
+    // CLIENT_COMMENT: "",
+    // RECEIPT_FLG: "",
+    // RECEIPT_NAME: "",
+    // GIFT_FLG: "",
+    // GIFT_MSG: "",
+    // TDL_PAPER: "",
+    // DLV_HEAD_COMMENT: "",
+    // DLV_FOOT_COMMENT: "",
+    // DLV_PRT_HEAD1: "",
+    // DLV_PRT_HEAD2: "",
+    // AREA_REMARKS: "",
+    // PICK_PRT_HEAD1: "",
+    // PICK_PRT_HEAD2: "",
+    // HEAD_RSV_COL001: "",
+    // HEAD_RSV_COL002: "",
+    // HEAD_RSV_COL003: "",
+    // HEAD_RSV_COL004: "",
+    // HEAD_RSV_COL005: "",
+    // HEAD_RSV_COL006: "",
+    // HEAD_RSV_COL007: "",
+    // HEAD_RSV_COL008: "",
+    // HEAD_RSV_COL009: "",
+    // HEAD_RSV_COL010: "",
+    // ACTION: "1",
     DATA: {
       INPUTS: [],
     },
@@ -172,55 +220,56 @@ function clasicLzTriggerShipHmkOndemandD2cNew() {
   // 出荷予定(明細)json
   const ObjShipDetails = {
     ITEM_ID: "",
-    PRT_ITEM_ID: "",
-    PRT_ITEM_NAME: "",
-    STOCK_KEY1: "",
-    PRT_STOCK_KEY1: "",
-    PRT_STOCK_KEY1_NAME: "",
-    STOCK_KEY2: "",
-    PRT_STOCK_KEY2: "",
-    PRT_STOCK_KEY2_NAME: "",
-    STOCK_KEY3: "",
-    PRT_STOCK_KEY3: "",
-    PRT_STOCK_KEY3_NAME: "",
-    STOCK_KEY4: "",
-    PRT_STOCK_KEY4: "",
-    PRT_STOCK_KEY4_NAME: "",
-    PRT_ITEM_ID2: "",
-    GOOD_TYP_ID: "",
-    LOT: "",
+    // PRT_ITEM_ID: "",
+    // PRT_ITEM_NAME: "",
+    // STOCK_KEY1: "",
+    // PRT_STOCK_KEY1: "",
+    // PRT_STOCK_KEY1_NAME: "",
+    // STOCK_KEY2: "",
+    // PRT_STOCK_KEY2: "",
+    // PRT_STOCK_KEY2_NAME: "",
+    // STOCK_KEY3: "",
+    // PRT_STOCK_KEY3: "",
+    // PRT_STOCK_KEY3_NAME: "",
+    // STOCK_KEY4: "",
+    // PRT_STOCK_KEY4: "",
+    // PRT_STOCK_KEY4_NAME: "",
+    // PRT_ITEM_ID2: "",
+    // GOOD_TYP_ID: "",
+    // LOT: "",
     ORDER_QTY: "",
-    PRT_ORDER_QTY: "",
-    PRICE: "",
-    DLV_LINE_REMARKS: "",
-    DLV_PRT_DTL1: "",
-    DLV_PRT_DTL2: "",
-    AREA_LINE_REMARKS: "",
-    PICK_PRT_DTL1: "",
-    PICK_PRT_DTL2: "",
-    ASSIGN_GROUP1: "",
-    // #D2C出荷のみ
-    ASSIGN_GROUP2: "1.国内BtoC",
-    ASSIGN_GROUP3: "",
-    PACK_PRICE1: "",
-    PACK_PRICE2: "",
-    PACKING1: "",
-    PACKING2: "",
-    SITE_SALE_CHG: "",
-    ROW_DOWN_PRICE: "",
-    ROW_DOWN_DISP: "",
-    DTL_RSV_COL001: "",
-    DTL_RSV_COL002: "",
-    DTL_RSV_COL003: "",
-    DTL_RSV_COL004: "",
-    DTL_RSV_COL005: "",
-    DTL_RSV_COL006: "",
-    DTL_RSV_COL007: "",
-    DTL_RSV_COL008: "",
-    DTL_RSV_COL009: "",
+    // PRT_ORDER_QTY: "",
+    // PRICE: "",
+    // DLV_LINE_REMARKS: "",
+    // DLV_PRT_DTL1: "",
+    // DLV_PRT_DTL2: "",
+    // AREA_LINE_REMARKS: "",
+    // PICK_PRT_DTL1: "",
+    // PICK_PRT_DTL2: "",
+    // ASSIGN_GROUP1: "",
+    // // #D2C出荷のみ
+    // ASSIGN_GROUP2: "1.国内BtoC",
+    // ASSIGN_GROUP3: "",
+    // PACK_PRICE1: "",
+    // PACK_PRICE2: "",
+    // PACKING1: "",
+    // PACKING2: "",
+    // SITE_SALE_CHG: "",
+    // ROW_DOWN_PRICE: "",
+    // ROW_DOWN_DISP: "",
+    // DTL_RSV_COL001: "",
+    // DTL_RSV_COL002: "",
+    // DTL_RSV_COL003: "",
+    // DTL_RSV_COL004: "",
+    // DTL_RSV_COL005: "",
+    // DTL_RSV_COL006: "",
+    // DTL_RSV_COL007: "",
+    // DTL_RSV_COL008: "",
+    // DTL_RSV_COL009: "",
     DTL_RSV_COL010: "",
   };
 
+  // --- NetSuite抽出クエリ（SQL） ---
   // #NetSuite から [注文書] の概要を取得するクエリ
   const strGetSOBaseinfoSQL = `
   SELECT
@@ -237,7 +286,7 @@ function clasicLzTriggerShipHmkOndemandD2cNew() {
     Transaction.custbody_fb_org_customer_name AS bname ,
     Transaction.custbody_fb_org_customer_phone AS bphone ,
     Transaction.custbody_fb_org_customer_email AS bmail ,
-    Transaction.custbody_fb_org_customer_address AS baddress
+    -- ,Transaction.custbody_fb_org_customer_address AS baddress
   FROM Transaction
   INNER JOIN CUSTOMRECORD_FB_ORDER_PAYMENTS ON Transaction.Entity = CUSTOMRECORD_FB_ORDER_PAYMENTS.custrecord_fb_ns_customer
   WHERE Transaction.Id = `;
@@ -331,40 +380,41 @@ FROM Transaction
 INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
 WHERE TransactionLine.Item IN (16921,16928) AND Transaction.Id = `;
 
-  //NetSuite から "クーポン割引" のアイテムライン明細を取得するクエリ
-  strGetSOCouponSQL = `
-SELECT
-    foreignamount AS coupon
-FROM Transaction
-INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
-WHERE accountinglinetype = 'DISCOUNT' AND custcol_fb_item_id = 'クーポン割引' AND Transaction.Id = `;
+//   //NetSuite から "クーポン割引" のアイテムライン明細を取得するクエリ
+//   strGetSOCouponSQL = `
+// SELECT
+//     foreignamount AS coupon
+// FROM Transaction
+// INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
+// WHERE accountinglinetype = 'DISCOUNT' AND custcol_fb_item_id = 'クーポン割引' AND Transaction.Id = `;
 
-  //NetSuite から "ポイント割引" のアイテムライン明細を取得するクエリ
-  strGetSOPointSQL = `
-SELECT
-    foreignamount AS point
-FROM Transaction
-INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
-WHERE accountinglinetype = 'DISCOUNT' AND custcol_fb_item_id = 'ポイント割引' AND Transaction.Id = `;
+//   //NetSuite から "ポイント割引" のアイテムライン明細を取得するクエリ
+//   strGetSOPointSQL = `
+// SELECT
+//     foreignamount AS point
+// FROM Transaction
+// INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
+// WHERE accountinglinetype = 'DISCOUNT' AND custcol_fb_item_id = 'ポイント割引' AND Transaction.Id = `;
 
-  //5221XXXX 送料① 16924
-  //5231XXXX 送料② 16923
-  //5471XXXX 送料③ 29915
-  //NetSuite から "送料" のアイテムライン明細を取得するクエリ
-  strGetSOPostageSQL = `
-SELECT
-    foreignamount AS postage
-FROM Transaction
-INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
-WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
+//   //5221XXXX 送料① 16924
+//   //5231XXXX 送料② 16923
+//   //5471XXXX 送料③ 29915
+//   //NetSuite から "送料" のアイテムライン明細を取得するクエリ
+//   strGetSOPostageSQL = `
+// SELECT
+//     foreignamount AS postage
+// FROM Transaction
+// INNER JOIN TransactionLine ON Transaction.Id = TransactionLine.Transaction
+// WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
 
+// --- 処理実行フェーズ（ExecuteShipOrder） ---
   function ExecuteShipOrder(soid, strTranId) {
-    //会計総額(税込)
+    // //会計総額(税込)
     let ForeignTotal = 0;
-    //会計総額(税抜)
+    // //会計総額(税抜)
     let SalesTotal = 0;
-    //消費税額
-    let TaxTotal = 0;
+    // //消費税額
+    // let TaxTotal = 0;
 
     //初期化
     let InsShip = JSON.parse(JSON.stringify(ObjShipBase));
@@ -373,29 +423,29 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
     let LstSOItemLine = [];
 
     let AddrData = null;
-    //配送先住所情報を取得
-    let RetAddr = ExecuteGetNS(
-      strShippingAddressBaseURL + String(soid) + "/shippingAddress",
-    );
-    const statusCode = RetAddr.getResponseCode();
-    if (statusCode === 200) {
-      Logger.log("成功");
+    // //配送先住所情報を取得
+    // let RetAddr = ExecuteGetNS(
+    //   strShippingAddressBaseURL + String(soid) + "/shippingAddress",
+    // );
+    // const statusCode = RetAddr.getResponseCode();
+    // if (statusCode === 200) {
+    //   Logger.log("成功");
 
-      AddrData = JSON.parse(RetAddr.getContentText());
-      Logger.log(AddrData);
-      Logger.log(JSON.stringify(AddrData, null, 2)); // 整形表示
+    //   AddrData = JSON.parse(RetAddr.getContentText());
+    //   Logger.log(AddrData);
+    //   Logger.log(JSON.stringify(AddrData, null, 2)); // 整形表示
 
-      Logger.log("郵便番号: " + AddrData.zip);
-      Logger.log("都道府県: " + AddrData.state);
-      Logger.log("市区町村: " + AddrData.city);
+      // Logger.log("郵便番号: " + AddrData.zip);
+      // Logger.log("都道府県: " + AddrData.state);
+      // Logger.log("市区町村: " + AddrData.city);
       // Logger.log(AddrData.addr1);  // コメントアウトされてた行
-      Logger.log("電話番号: " + AddrData.addrPhone);
-      Logger.log("宛名: " + AddrData.addressee);
-    } else {
-      Logger.log("失敗: ステータスコード " + statusCode);
-      Logger.log(response.getContentText());
-      return null;
-    }
+      // Logger.log("電話番号: " + AddrData.addrPhone);
+      // Logger.log("宛名: " + AddrData.addressee);
+    // } else {
+    //   Logger.log("失敗: ステータスコード " + statusCode);
+    //   Logger.log(response.getContentText());
+    //   return null;
+    // }
 
     // #処理対象の [注文書] の概要を取得
     // RetVal = ExecuteSuiteQL(strGetSOBaseinfoSQL + String(soid),0)
@@ -410,214 +460,223 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
     data = JSON.parse(text);
     Logger.log(data);
 
-    // 配達日指定
-    try {
-      const rawDate = data.items[0].sdate;
-      InsShip["DELIVERY_DATE"] = rawDate
-        ? String(rawDate).replace(/\//g, "")
-        : null;
-    } catch (e) {
-      InsShip["DELIVERY_DATE"] = null;
-    }
+    // // 配達日指定
+    // try {
+    //   const rawDate = data.items[0].sdate;
+    //   InsShip["DELIVERY_DATE"] = rawDate
+    //     ? String(rawDate).replace(/\//g, "")
+    //     : null;
+    // } catch (e) {
+    //   InsShip["DELIVERY_DATE"] = null;
+    // }
 
-    // 配送時間帯指定
-    try {
-      const item = data.items[0];
-      const shipper = String(item.shipper);
-      const stime = String(item.stime);
+    // // 配送時間帯指定
+    // try {
+    //   const item = data.items[0];
+    //   const shipper = String(item.shipper);
+    //   const stime = String(item.stime);
 
-      if (shipper === "1") {
-        if (stime === "1") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "2";
-        } else if (stime === "4") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "3";
-        } else if (stime === "5") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "4";
-        } else if (stime === "6") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "5";
-        } else if (stime === "7") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "6";
-        } else if (stime === "8") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "8";
-        } else {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
-        }
-      } else if (shipper === "8") {
-        if (stime === "110") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "2";
-        } else if (stime === "112") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "3";
-        } else if (stime === "114") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "4";
-        } else if (stime === "116") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "5";
-        } else if (stime === "118") {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "6";
-        } else {
-          InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
-        }
-      } else {
-        InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
-      }
-    } catch (e) {
-      InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
-    }
+    //   if (shipper === "1") {
+    //     if (stime === "1") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "2";
+    //     } else if (stime === "4") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "3";
+    //     } else if (stime === "5") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "4";
+    //     } else if (stime === "6") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "5";
+    //     } else if (stime === "7") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "6";
+    //     } else if (stime === "8") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "8";
+    //     } else {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
+    //     }
+    //   } else if (shipper === "8") {
+    //     if (stime === "110") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "2";
+    //     } else if (stime === "112") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "3";
+    //     } else if (stime === "114") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "4";
+    //     } else if (stime === "116") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "5";
+    //     } else if (stime === "118") {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "6";
+    //     } else {
+    //       InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
+    //     }
+    //   } else {
+    //     InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
+    //   }
+    // } catch (e) {
+    //   InsShip["DELIVERY_TIME_ZONE_ID"] = "1";
+    // }
 
-    // 配送業者の指定 (shipper=1ならヤマト / shipper=8なら福山)
-    try {
-      const item = data.items[0];
-      const shipper = String(item.shipper);
+    // // 配送業者の指定 (shipper=1ならヤマト / shipper=8なら福山)
+    // try {
+    //   const item = data.items[0];
+    //   const shipper = String(item.shipper);
 
-      if (shipper === "1") {
-        InsShip["TRSP_SFTW_ID"] = "1"; // ヤマト
-      } else if (shipper === "8") {
-        InsShip["TRSP_SFTW_ID"] = "12"; // 福山
-      } else {
-        InsShip["TRSP_SFTW_ID"] = "1";
-      }
-    } catch (e) {
-      InsShip["TRSP_SFTW_ID"] = "1";
-    }
+    //   if (shipper === "1") {
+    //     InsShip["TRSP_SFTW_ID"] = "1"; // ヤマト
+    //   } else if (shipper === "8") {
+    //     InsShip["TRSP_SFTW_ID"] = "12"; // 福山
+    //   } else {
+    //     InsShip["TRSP_SFTW_ID"] = "1";
+    //   }
+    // } catch (e) {
+    //   InsShip["TRSP_SFTW_ID"] = "1";
+    // }
 
-    // 納品書金額表示オプションを見て金額表示の有無を分岐
-    const dp = String(data.items[0].dp);
+    // // 納品書金額表示オプションを見て金額表示の有無を分岐
+    // const dp = String(data.items[0].dp);
 
-    if (dp === "T") {
-      InsShip["GIFT_FLG"] = "0";
-    } else if (dp === "F") {
-      InsShip["GIFT_FLG"] = "1";
-    } else {
-      InsShip["GIFT_FLG"] = "0";
-    }
+    // if (dp === "T") {
+    //   InsShip["GIFT_FLG"] = "0";
+    // } else if (dp === "F") {
+    //   InsShip["GIFT_FLG"] = "1";
+    // } else {
+    //   InsShip["GIFT_FLG"] = "0";
+    // }
 
-    // 荷送人指定オプションを見て送り状の荷送人名を分岐
-    try {
-      const ct = parseInt(data.items[0].ct, 10);
+    // // 荷送人指定オプションを見て送り状の荷送人名を分岐
+    // try {
+    //   const ct = parseInt(data.items[0].ct, 10);
 
-      if (ct === 1) {
-        InsShip["CSGR_APP_TYP"] = "01";
-      } else if (ct === 3) {
-        InsShip["CSGR_APP_TYP"] = "03";
-      } else {
-        InsShip["CSGR_APP_TYP"] = "01";
-      }
-    } catch (e) {
-      InsShip["CSGR_APP_TYP"] = "01";
-    }
+    //   if (ct === 1) {
+    //     InsShip["CSGR_APP_TYP"] = "01";
+    //   } else if (ct === 3) {
+    //     InsShip["CSGR_APP_TYP"] = "03";
+    //   } else {
+    //     InsShip["CSGR_APP_TYP"] = "01";
+    //   }
+    // } catch (e) {
+    //   InsShip["CSGR_APP_TYP"] = "01";
+    // }
 
-    // 購入者住所の指定
-    let baddress = data.items[0].baddress;
-    baddress = baddress.replace(/ /g, "\n").replace(/\r\n/g, "\n");
-    Logger.log(baddress);
+    // // 購入者住所の指定
+    // let baddress = data.items[0].baddress;
+    // baddress = baddress.replace(/ /g, "\n").replace(/\r\n/g, "\n");
+    // Logger.log(baddress);
 
-    const LstBAddr = baddress.split("\n");
-    Logger.log(LstBAddr);
+    // const LstBAddr = baddress.split("\n");
+    // Logger.log(LstBAddr);
 
-    InsShip["BUYER_POSTAL_CODE"] = String(LstBAddr[1] || "");
-    InsShip["BUYER_PREFECT"] = String(LstBAddr[2] || "");
-    InsShip["BUYER_ADDR1"] = String(LstBAddr[3] || "");
+    // InsShip["BUYER_POSTAL_CODE"] = String(LstBAddr[1] || "");
+    // InsShip["BUYER_PREFECT"] = String(LstBAddr[2] || "");
+    // InsShip["BUYER_ADDR1"] = String(LstBAddr[3] || "");
 
-    if (LstBAddr.length > 4) {
-      InsShip["BUYER_ADDR2"] = String(LstBAddr[4]);
-    }
-    if (LstBAddr.length > 5) {
-      InsShip["BUYER_ADDR3"] = String(LstBAddr[5]);
-    }
+    // if (LstBAddr.length > 4) {
+    //   InsShip["BUYER_ADDR2"] = String(LstBAddr[4]);
+    // }
+    // if (LstBAddr.length > 5) {
+    //   InsShip["BUYER_ADDR3"] = String(LstBAddr[5]);
+    // }
 
-    //  購入者電話番号の指定
-    InsShip["BUYER_PHONE_NUM"] = data["items"][0]["bphone"].replace("+81", "0");
+    // //  購入者電話番号の指定
+    // InsShip["BUYER_PHONE_NUM"] = data["items"][0]["bphone"].replace("+81", "0");
 
-    // 購入者メールアドレスの指定
-    InsShip["BUYER_E_MAIL"] = data["items"][0]["bmail"];
+    // // 購入者メールアドレスの指定
+    // InsShip["BUYER_E_MAIL"] = data["items"][0]["bmail"];
 
     // 注文概要の指定
     // InsShip["ORDER_SHIP_SLIP"] = strSlipPrefix + String(data.items[0].tname);
-    InsShip["HEAD_RSV_COL001"] = String(data.items[0].tname);
+    // InsShip["HEAD_RSV_COL001"] = String(data.items[0].tname);
     InsShip["BUYER_NAME"] = String(data.items[0].bname);
     InsShip["SHIP_DATE"] = strToday;
     InsShip["ORDER_DATE"] = String(data.items[0].tdate.replace(/\//g, ""));
     InsShip["REQUEST_DATE"] = String(data.items[0].tdate.replace(/\//g, ""));
-    InsShip["BUY_PRICE_TOTAL"] = String(data.items[0].salestotal);
+    // InsShip["BUY_PRICE_TOTAL"] = String(data.items[0].salestotal);
 
-    // 会計総額(税込)を計算
-    ForeignTotal = parseInt(data.items[0].salestotal, 10);
-    InsShip["PAYMENT_WAY"] = String(data.items[0].pway);
+    // // 会計総額(税込)を計算
+    // ForeignTotal = parseInt(data.items[0].salestotal, 10);
+    // InsShip["PAYMENT_WAY"] = String(data.items[0].pway);
 
-    // bmail が存在する場合のみセット
-    try {
-      InsShip["TRSP_E_MAIL"] = String(data.items[0].bmail);
-    } catch (e) {
-      // 何もしない
-    }
+    // // bmail が存在する場合のみセット
+    // try {
+    //   InsShip["TRSP_E_MAIL"] = String(data.items[0].bmail);
+    // } catch (e) {
+    //   // 何もしない
+    // }
 
-    // 出荷先住所の指定
-    InsShip["TRSP_NAME"] = AddrData["addressee"];
-    InsShip["TRSP_POSTCODE"] = AddrData["zip"];
-    InsShip["TRSP_PREFECT"] = AddrData["state"];
-    InsShip["TRSP_ADDR1"] = AddrData["city"];
+    // // 出荷先住所の指定
+    // InsShip["TRSP_NAME"] = AddrData["addressee"];
+    // InsShip["TRSP_POSTCODE"] = AddrData["zip"];
+    // InsShip["TRSP_PREFECT"] = AddrData["state"];
+    // InsShip["TRSP_ADDR1"] = AddrData["city"];
 
-    // addr1 が存在する場合のみ代入
-    if (AddrData["addr1"] !== undefined) {
-      InsShip["TRSP_ADDR2"] = AddrData["addr1"];
-    }
+    // // addr1 が存在する場合のみ代入
+    // if (AddrData["addr1"] !== undefined) {
+    //   InsShip["TRSP_ADDR2"] = AddrData["addr1"];
+    // }
 
-    // 電話番号の +81 を 0 に置き換え
-    InsShip["TRSP_PHONE_NUM"] = AddrData["addrPhone"].replace("+81", "0");
+    // // 電話番号の +81 を 0 に置き換え
+    // InsShip["TRSP_PHONE_NUM"] = AddrData["addrPhone"].replace("+81", "0");
 
-    // 処理対象の "クーポン割引" の概要を取得してセット
-    RetVal = ExecuteSuiteQL(strGetSOCouponSQL + String(soid), 0);
-    text = RetVal.getContentText();
-    data = JSON.parse(text);
-    Logger.log(data);
-    Logger.log(JSON.stringify(data, null, 2));
+    // //今回は住所の情報がいらないから空でセットする
+    // InsShip["TRSP_NAME"] = "";
+    // InsShip["TRSP_POSTCODE"] = "";
+    // InsShip["TRSP_PREFECT"] = "";
+    // InsShip["TRSP_ADDR1"] = "";
+    // InsShip["TRSP_ADDR2"] = "";
+    // InsShip["TRSP_PHONE_NUM"] = "";
+    // InsShip["TRSP_E_MAIL"] = "";
 
-    if (data.totalResults === 0) {
-      InsShip["COUPON_PRICE"] = "0";
-    } else {
-      Logger.log(String(Math.abs(parseInt(data.items[0].coupon, 10))));
-      InsShip["COUPON_PRICE"] = String(
-        Math.abs(parseInt(data.items[0].coupon, 10)),
-      );
-      SalesTotal -= parseInt(data.items[0].coupon, 10);
-    }
+    // // 処理対象の "クーポン割引" の概要を取得してセット
+    // RetVal = ExecuteSuiteQL(strGetSOCouponSQL + String(soid), 0);
+    // text = RetVal.getContentText();
+    // data = JSON.parse(text);
+    // Logger.log(data);
+    // Logger.log(JSON.stringify(data, null, 2));
 
-    // 処理対象の "ポイント割引" の概要を取得してセット
-    RetVal = ExecuteSuiteQL(strGetSOPointSQL + String(soid), 0);
-    data = JSON.parse(RetVal.getContentText());
+    // if (data.totalResults === 0) {
+    //   InsShip["COUPON_PRICE"] = "0";
+    // } else {
+    //   Logger.log(String(Math.abs(parseInt(data.items[0].coupon, 10))));
+    //   InsShip["COUPON_PRICE"] = String(
+    //     Math.abs(parseInt(data.items[0].coupon, 10)),
+    //   );
+    //   SalesTotal -= parseInt(data.items[0].coupon, 10);
+    // }
 
-    Logger.log(data);
-    Logger.log(JSON.stringify(data, null, 2));
+    // // 処理対象の "ポイント割引" の概要を取得してセット
+    // RetVal = ExecuteSuiteQL(strGetSOPointSQL + String(soid), 0);
+    // data = JSON.parse(RetVal.getContentText());
 
-    if (data.totalResults === 0) {
-      InsShip["POINT_USE_PRICE"] = "0";
-    } else {
-      Logger.log(String(data.items[0].point));
-      InsShip["POINT_USE_PRICE"] = String(
-        Math.abs(parseInt(data.items[0].point, 10)),
-      );
+    // Logger.log(data);
+    // Logger.log(JSON.stringify(data, null, 2));
 
-      // 会計総額を計算（ポイント割引）
-      SalesTotal -= parseInt(data.items[0].point, 10);
-    }
+    // if (data.totalResults === 0) {
+    //   InsShip["POINT_USE_PRICE"] = "0";
+    // } else {
+    //   Logger.log(String(data.items[0].point));
+    //   InsShip["POINT_USE_PRICE"] = String(
+    //     Math.abs(parseInt(data.items[0].point, 10)),
+    //   );
 
-    // 処理対象の "送料" の概要を取得してセット
-    RetVal = ExecuteSuiteQL(strGetSOPostageSQL + String(soid), 0);
-    data = JSON.parse(RetVal.getContentText());
+    //   // 会計総額を計算（ポイント割引）
+    //   SalesTotal -= parseInt(data.items[0].point, 10);
+    // }
 
-    Logger.log(data);
-    Logger.log(JSON.stringify(data, null, 2));
+    // // 処理対象の "送料" の概要を取得してセット
+    // RetVal = ExecuteSuiteQL(strGetSOPostageSQL + String(soid), 0);
+    // data = JSON.parse(RetVal.getContentText());
 
-    if (data.totalResults === 0) {
-      InsShip["POSTAGE"] = "0";
-    } else {
-      Logger.log(String(Math.abs(parseInt(data.items[0].postage, 10))));
-      InsShip["POSTAGE"] = String(
-        Math.abs(parseInt(data.items[0].postage, 10)),
-      );
+    // Logger.log(data);
+    // Logger.log(JSON.stringify(data, null, 2));
 
-      // 会計総額を計算（送料）
-      SalesTotal -= parseInt(data.items[0].postage, 10);
-    }
+    // if (data.totalResults === 0) {
+    //   InsShip["POSTAGE"] = "0";
+    // } else {
+    //   Logger.log(String(Math.abs(parseInt(data.items[0].postage, 10))));
+    //   InsShip["POSTAGE"] = String(
+    //     Math.abs(parseInt(data.items[0].postage, 10)),
+    //   );
+
+    //   // 会計総額を計算（送料）
+    //   SalesTotal -= parseInt(data.items[0].postage, 10);
+    // }
 
     // 処理対象の [注文書] のアイテムライン明細(在庫)を取得
     RetVal = ExecuteSuiteQL(strGetSOItemLineSQL + String(soid), 0);
@@ -654,39 +713,51 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
     Logger.log("取得した注文番号(strTranId): " + strTranId);
 
     // x
-    // --- ループの直前（1. payloadの作成） ---
+    // --- ループの直前（payloadの作成） ---
     const itemsForApi = data.items.map(function(x) {
-      // 1. 刺繍データの判定（文字が入っている時だけセット）
-      let embData = null;
-      if (x.text11 && String(x.text11).trim() !== "") {
-        // 💄 ここからが「通常配送コード」を引用したロゴ判定よ！
-        let type1 = 1; // デフォルトはネーム（1）
-        // text12 または text13 に「★」が含まれていたらロゴ（2）にする
-        // ※通常配送の case 2, 3 をカバーするわ
-        if ((x.text12 && x.text12.indexOf('★') !== -1) || 
-            (x.text13 && x.text13.indexOf('★') !== -1)) {
-          type1 = 2;
-          Logger.log("🚀 ロゴ検知（★あり）: type1を2に設定したわ [SKU:" + x.skulot + "]");
-        // embData = {
-        //   type1: x.type1 || 1,
-        //   text1: x.text11
-        // };
-      }
-      // もしポジション名に「アイコン」が入っていたらアイコン（4）にする
-        else if (x.posi1 && x.posi1.indexOf('アイコン') !== -1) {
-          type1 = 4;
-          Logger.log("🚀 アイコン検知: type1を4に設定したわ [SKU:" + x.skulot + "]");
-        }
 
+      // -----------------------------
+      // ① 刺繍データの生成
+      // -----------------------------
+      let embData = null;
+      // ▼ 刺繍対象となる文字をチェック
+      const embTexts = [
+        x.text11,
+        x.text12,
+        x.text13,
+        x.text23
+      ].filter(v => v && String(v).trim() !== "");
+      // 1つでもあれば刺繍あり
+      if (embTexts.length > 0) {
+        // 判定用文字列
+        const checkText = embTexts.join(' ');
+        Logger.log("🔍 判定対象文字列: " + checkText + " [SKU:" + x.skulot + "]");
+
+        // -----------------------------
+        // ② ロゴ・アイコン判定
+        // -----------------------------
+        let type = 1; // デフォルト：ロゴ・アイコン
+        if (
+          checkText.indexOf('ロゴ') === -1 &&
+          checkText.indexOf('アイコン') === -1
+        ) {
+          type = 2; // ネーム刺繍
+          Logger.log("✏️ ネーム刺繍: type=2 [SKU:" + x.skulot + "]");
+        } else {
+          Logger.log("🚀 ロゴ/アイコン検知: type=1 [SKU:" + x.skulot + "]");
+        }
+        // メイン表示用は一旦 text11 優先、なければ他から拾う
+        const mainText = x.text11 || x.text12 || x.text13 || x.text23;
         embData = {
-          type1: type1, // 判定した数値をセット！
-          text1: x.text11
+          type: type,
+          text: mainText
         };
       }
 
       // 2. 丈上げデータの判定（文字が入っている時だけセット）
       let luData = null;
       if (x.length_up && String(x.length_up).trim() !== "") {
+        Logger.log("📏 丈上げ検知: [" + x.length_up + "] SKU:" + x.skulot);
         luData = {
           has_it: true,
           value: x.length_up
@@ -697,9 +768,9 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
         transaction_line_id: x.transaction_line_id || 0,
         sku_lot: x.skulot,
         quantity: Math.abs(parseInt(x.quantity, 10)),
-        embroidery_data: embData, // 💄 中身がなければ null が飛ぶわ
-        lengthup_data: luData     // 💄 中身がなければ null が飛ぶわ
-
+        embroidery_data: embData,
+        length_up: luData,
+        is_store_stock: 1
       };
     });
 
@@ -709,42 +780,102 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
       items: itemsForApi
     };
 
-    // 💄 ここよ！ここにブチ込むのよ！
     Logger.log("--- PHP APIに投げる直前のpayload確認 ---");
     Logger.log(JSON.stringify(payload, null, 2));
-
+    // --- API呼び出し ---
     const apiResponse = callProcessingApi(payload);
-    // ★ここに追加！！！
+    Logger.log("📡 PHP APIレスポンス受信完了");
+    if (apiResponse && apiResponse.instructions) {
+      Logger.log("✅ 取得した指示数: " + apiResponse.instructions.length + "件");
+      apiResponse.instructions.forEach(inst => {
+        Logger.log("   👉 指示詳細: ID=" + inst.id + ", Type=" + inst.type + ", SKU=" + inst.sku);
+      });
+    }
+    // --- SKUごとに加工指示IDをまとめておく ---
+    const instructionsBySku = {};
+    apiResponse.instructions.forEach(inst => {
+      if (!instructionsBySku[inst.sku]) instructionsBySku[inst.sku] = [];
+      instructionsBySku[inst.sku].push(inst.id);
+    });
+    // ここでcombinedIdsをループの外で作る
+    const combinedIds = Array.from(new Set(apiResponse.instructions.map(inst => inst.id))).join(",");
+    // ヘッダーに出荷NOセット
+    InsShip["HEAD_RSV_COL010"] = combinedIds;
     const embroideryInstruction = apiResponse.instructions.find(i => i.type === "embroidery");
     const lengthupInstruction   = apiResponse.instructions.find(i => i.type === "lengthup");
 
     if (!apiResponse || !apiResponse.order_ship_slip) {
-      throw new Error("PHP APIからの採番に失敗したわ。処理を中断するわよ。");
+      throw new Error("PHP APIからの採番に失敗。処理を中断する。");
     }
+    Logger.log("📢 PHPからの指示リスト: " + JSON.stringify(apiResponse.instructions));
     //ループ開始
     for (let i = 0; i < data.items.length; i++) {
       const x = data.items[i];
-
-      // TempEmb = [];
-      // TempLU = [];
-
+      // ここで「この明細専用」の指示を PHP のレスポンスから探し出す
+      const instructions = (apiResponse && apiResponse.instructions) ? apiResponse.instructions : [];
+      Logger.log("🔎 照合開始: [LineID:" + x.transaction_line_id + "] [SKU:" + x.skulot + "]");
+      // SKU ではなく transaction_line_id でピンポイントに探し出す
+      const myEmbInst = instructions.find(inst =>
+          inst.type === "embroidery" && String(inst.line_id) === String(x.transaction_line_id)
+      );
+      const myLuInst = instructions.find(inst =>
+          inst.type === "lengthup" && String(inst.line_id) === String(x.transaction_line_id)
+      );
       const InsShipDetails = JSON.parse(JSON.stringify(ObjShipDetails));
+    // 照合ロジックのログ
+      if (myEmbInst) {
+          Logger.log("✅ 刺繍マッチ成功! 使用ID: " + myEmbInst.id);
+      }
+      if (myLuInst) {
+          Logger.log("✅ 丈上げマッチ成功! 使用ID: " + myLuInst.id);
+      }
+      if (!myEmbInst && !myLuInst) {
+          Logger.log("❓ この明細には該当するAPI指示がありません");
+      }
 
       // 商品CD、数量、単価のセット
       InsShipDetails["ITEM_ID"] = x.skulot;
       InsShipDetails["ORDER_QTY"] = String(Math.abs(parseInt(x.quantity, 10)));
       InsShipDetails["PRICE"] = x.price;
 
+      // 明細ごとに加工IDを判定
+      const processIds = [];
+      if (x.text11 || x.text12 || x.text13 || x.text23) {
+        const myEmb = apiResponse.instructions.find(inst =>
+          inst.type === "embroidery" && String(inst.line_id) === String(x.transaction_line_id)
+        );
+        if (myEmb) {
+          processIds.push(myEmb.id); // これで 0001 か 0002 どっちか1つだけ入るはず
+        }
+      }
+
+      // 丈上げIDの判定
+      if (x.length_up) {
+        const myLu = apiResponse.instructions.find(inst =>
+          inst.type === "lengthup" && String(inst.line_id) === String(x.transaction_line_id)
+        );
+        if (myLu) {
+          processIds.push(myLu.id);
+        }
+      }
+
+      // 明細にヘッダーと同じIDを紐付け
+      InsShipDetails["DTL_RSV_COL010"] = processIds.join(",");
+
       // 加工があるかどうかの判定
-      const hasProcessing = "text11" in x || "length_up" in x;
+      // PHPからの指示（ID）が1つでもマッチしていれば「加工あり」と判定する
+      const hasProcessing = (myEmbInst || myLuInst);
+      Logger.log("🔎 加工判定フラグ: " + (hasProcessing ? "加工あり" : "加工なし") + " [LineID:" + x.transaction_line_id + "]");
+
       // ロジザード側の「二次加工あり/なし」のフラグ立て
       InsShipDetails["ASSIGN_GROUP1"] = hasProcessing
         ? "二次加工あり"
         : "二次加工なし";
-      // もし加工があるなら、PHPがくれた「荷主出荷NO」を明細にも紐付けておくわ
-      if (hasProcessing && apiResponse) {
-          // 全体のヘッダーと同じ番号をセットすることで、ロジザード内で紐付くようになるの
+      // もし加工があるなら、PHPがくれた「荷主出荷NO」を明細にも紐付けておく
+      if (hasProcessing) {
+          // 全体のヘッダーと同じ番号をセットすることで、ロジザード内で紐付くように
           InsShipDetails["ORDER_SHIP_SLIP"] = apiResponse.order_ship_slip;
+          Logger.log("📌 出荷NO同期: " + InsShipDetails["ORDER_SHIP_SLIP"]);
       }
 
       InsShipDetails["ASSIGN_GROUP3"] =
@@ -754,19 +885,19 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
         InsShipDetails["PICK_PRT_DTL2"] = x.wrap;
       }
 
+      // 💥 ここで最終状態を確認する
+      Logger.log("DTL_RSV_COL010確認: " + JSON.stringify(InsShipDetails));
+
       // 商品のアイテム明細に追加
       LstSOItemLine.push(InsShipDetails);
       Logger.log(LstSOItemLine);
 
       // 商品総額に加算
-      SalesTotal += parseInt(x.price, 10) * Math.abs(parseInt(x.quantity, 10));
-
-      // 刺繍と思われる Key があればリストを生成
-      if ("text11" in x) {
-        Logger.log(x.text11);
-        const processId = (apiResponse && embroideryInstruction ? embroideryInstruction.id : strEmbId)
-                    ? embroideryInstruction ? embroideryInstruction.id : strEmbId
-                    : strEmbId; // 万が一の予備
+      // SalesTotal += parseInt(x.price, 10) * Math.abs(parseInt(x.quantity, 10));
+        // 刺繍と思われる Key があればリストを生成
+        if (myEmbInst) {
+        Logger.log("📝 刺繍CSVリストに追加する: " + x.skulot);
+        const processId = myEmbInst ? myEmbInst.id : strEmbId;
 
         const TempEmb = [];
         TempEmb.push(strEmbKey);
@@ -887,14 +1018,10 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
 
         LstEmbroidery.push(TempEmb);
       }
-
-      // 丈上と思われる Key があればリストを生成
-      if ("length_up" in x) {
-        Logger.log(x.length_up);
-        const processId = (apiResponse && lengthupInstruction ? lengthupInstruction.id : strEmbId)
-                    ? lengthupInstruction ? lengthupInstruction.id : strEmbId
-                    : strEmbId;
-
+      // 丈上げと思われる Key があればリストを生成
+      if (myLuInst) {
+        Logger.log("📏 丈上CSVリストに追加する: " + x.skulot);
+        const processId = myLuInst ? myLuInst.id : strEmbId;
         const TempLU = [];
 
         TempLU.push(strEmbKey);
@@ -907,7 +1034,6 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
         TempLU.push(x.sku_color);
         TempLU.push(x.sku_size);
         TempLU.push(String(Math.abs(parseInt(x.quantity, 10))));
-
         TempLU.push(x.length_up);
 
         // 空欄を追加（刺繍項目相当のプレースホルダーとして13個）
@@ -1036,19 +1162,35 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
     // 注文概要に消費税額を設定
     InsShip["TAX"] = String(TaxTotal);
     InsShip["DATA"]["INPUTS"] = LstSOItemLine;
-    return InsShip;
+
+    // return InsShip;
+    return {
+      insShip: InsShip,
+      apiResponse: apiResponse // ループ内で使っていた PHPのレスポンス
+    };
   }
 
   // ファンクションを使って出荷JSONを生成
-  const SendData = ExecuteShipOrder(TargetNSorder, strTranId);
-  Logger.log(JSON.stringify(SendData, null, 2));
-  InsShip = SendData;
+
+  const fullData = ExecuteShipOrder(TargetNSorder, strTranId);
+  InsShip = fullData.insShip;
+  const apiResponse = fullData.apiResponse;
+  if (apiResponse && apiResponse.order_ship_slip) {
+    InsShip["ORDER_SHIP_SLIP"] = apiResponse.order_ship_slip;
+    Logger.log("✨ DB採番の番号で上書き: " + InsShip["ORDER_SHIP_SLIP"]);
+  } else {
+    // もしPHPから番号が返ってこなかったら、危ないから止める
+    throw new Error("PHP側から採番結果が届かい。処理を中断");
+  }
+  Logger.log("📥 PHPからの最終回答: " + JSON.stringify(apiResponse));
+  Logger.log(JSON.stringify(InsShip, null, 2));
 
   // 送信済みの InsShip をログ出力
   Logger.log("InsShip 内容: " + JSON.stringify(InsShip, null, 2));
   // HMKへ出荷予定送信（ログイン + 送信）
   const retCke = loginLogizard(); // GAS側のログイン関数
-  const retVal = SendShipOrder_Bulk(InsShip, retCke); // GAS側の送信関数
+  // const retVal = SendShipOrder_Bulk(InsShip, retCke); // GAS側の送信関数
+  const retVal = SendShipOrderBulk(InsShip, retCke);
 
   Logger.log("送信結果: " + JSON.stringify(retVal, null, 2));
   Logger.log("レスポンス: " + retVal);
@@ -1062,154 +1204,102 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
   //   }
   // };
 
-  // Logger.log('モック送信結果: ' + JSON.stringify(retVal, null, 2));
+    // let strTimestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMddHHmm");
+    let embFileName = ""; // ここで宣言！
+    let luFileName = "lengthup_" + strTimestamp + ".csv";
 
-  try {
-    if (retVal && String(retVal.ERROR_CODE) === "0") {
-      const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    // ファイル名決定ロジックはループ内で行う（ロゴとネームで分けるため）
+    const embHeader =
+        [
+          "KEY",
+          "加工NO",
+          "注文NO",
+          "名前１",
+          "名前２",
+          "SKU（商品CD）",
+          "商品名",
+          "カラー",
+          "サイズ",
+          "発行枚数",
+          "テキスト１（刺繍１）",
+          "テキスト２（刺繍１）",
+          "テキスト３（刺繍１）",
+          "位置（刺繍１）",
+          "カラー（刺繍１）",
+          "フォント（刺繍１）",
+          "テキスト１（刺繍２）",
+          "テキスト２（刺繍２）",
+          "テキスト３（刺繍２）",
+          "位置（刺繍２）",
+          "カラー（刺繍２）",
+          "フォント（刺繍２）",
+          "テキスト１（刺繍３）",
+          "テキスト２（刺繍３）",
+          "テキスト３（刺繍３）",
+          "位置（刺繍３）",
+          "カラー（刺繍３）",
+          "フォント（刺繍３）",
+          "納期・備考",
+        ];
+
+    try {
+      if (retVal && String(retVal.ERROR_CODE) === "0") {
+        const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
       const activeSheet = spreadsheet.getActiveSheet();
       const activeSheetName = activeSheet.getName();
-      const rangeName = `荷主出荷NO_${activeSheetName}`;
 
-      Logger.log(`探す名前付き範囲: ${rangeName}`);
-      const range = spreadsheet.getRangeByName(rangeName);
-      if (!range) {
-        throw new Error(`名前付き範囲「${rangeName}」が見つかりません`);
-      }
-
-      if (!InsShip.ORDER_SHIP_SLIP) {
-        throw new Error(
-          "InsShip.ORDER_SHIP_SLIP が未設定です。書き込まずに終了します。",
-        );
-      }
-
+      // 1. 荷主出荷NOの書き込み
+      const rangeNameNo = `荷主出荷NO_${activeSheetName}`;
+      const range = spreadsheet.getRangeByName(rangeNameNo);
+      if (!range) throw new Error(`名前付き範囲「${rangeNameNo}」が見つかりません`);
+      if (!InsShip.ORDER_SHIP_SLIP) throw new Error("InsShip.ORDER_SHIP_SLIP が未設定です。");
       range.setValue(InsShip.ORDER_SHIP_SLIP);
-      Logger.log("荷主出荷NO に書き込み完了: " + InsShip.ORDER_SHIP_SLIP);
 
-      // 刺繍加工明細をスプレッドシート or ファイルに出力
-      //UTF　出力されている文字コードがcp932（shift-jis＋拡張文字コードが含まれている）
+        // ==========================================
+      // 刺繍加工明細（ロゴ or ネーム）を仕分けて出力
+      // ==========================================
       if (LstEmbroidery.length > 0) {
-        LstEmbroidery.unshift([
-          "KEY",
-          "加工NO",
-          "注文NO",
-          "名前１",
-          "名前２",
-          "SKU（商品CD）",
-          "商品名",
-          "カラー",
-          "サイズ",
-          "発行枚数",
-          "テキスト１（刺繍１）",
-          "テキスト２（刺繍１）",
-          "テキスト３（刺繍１）",
-          "位置（刺繍１）",
-          "カラー（刺繍１）",
-          "フォント（刺繍１）",
-          "テキスト１（刺繍２）",
-          "テキスト２（刺繍２）",
-          "テキスト３（刺繍２）",
-          "位置（刺繍２）",
-          "カラー（刺繍２）",
-          "フォント（刺繍２）",
-          "テキスト１（刺繍３）",
-          "テキスト２（刺繍３）",
-          "テキスト３（刺繍３）",
-          "位置（刺繍３）",
-          "カラー（刺繍３）",
-          "フォント（刺繍３）",
-          "納期・備考",
-        ]);
+        const types = [
+          { prefix: '1', fileName: "embroidery_logo_" + strTimestamp + ".csv", func: showDownloadDialogLogo, title: "ロゴ加工明細" },
+          { prefix: '2', fileName: "embroidery_name_" + strTimestamp + ".csv", func: showDownloadDialogName, title: "ネーム加工明細" }
+        ];
 
-        const fileName = strEmbroideryFilePath + LstEmbroidery[1][2] + ".csv";
-        const csvContent = LstEmbroidery.map((row) =>
-          row
-            .map((col) => {
-              const safeStr =
-                col == null ? "" : String(col).replace(/"/g, '""');
-              return safeStr.includes(",") ||
-                safeStr.includes('"') ||
-                safeStr.includes("\n")
-                ? `"${safeStr}"`
-                : safeStr;
-            })
-            .join(","),
-        ).join("\r\n");
-        const blob = Utilities.newBlob(
-          "",
-          MimeType.CSV,
-          fileName,
-        ).setDataFromString(csvContent, "MS932");
+        types.forEach(t => {
+          // 加工NO（row[1]）の先頭1文字でフィルタリング
+          const filteredRows = LstEmbroidery.filter(row => String(row[1]).startsWith(t.prefix));
+          if (filteredRows.length > 0) {
+            const outputData = [embHeader, ...filteredRows];
+            const csvContent = outputData.map(row => row.map(col => {
+              const safeStr = col == null ? "" : String(col).replace(/"/g, '""');
+              return safeStr.includes(",") || safeStr.includes('"') || safeStr.includes("\n") ? `"${safeStr}"` : safeStr;
+            }).join(",")).join("\r\n");
 
-        const file = DriveApp.createFile(blob);
-        const url = file.getUrl();
-
-        showDownloadDialogName("刺繍加工明細", url);
+            const blob = Utilities.newBlob("").setDataFromString(csvContent, "MS932");
+            blob.setName(t.fileName);
+            blob.setContentType(MimeType.CSV);
+            const file = DriveApp.createFile(blob);
+            t.func(t.title, file.getUrl());
+            Logger.log(`${t.title} を作成しました: ${t.fileName}`);
+          }
+        });
       }
 
-      // 丈上加工明細をスプレッドシート or ファイルに出力
-      //UTF　出力されている文字コードがcp932（shift-jis＋拡張文字コードが含まれている）
+      // 3. 丈上加工明細の出力
       if (LstLengthUp.length > 0) {
-        LstLengthUp.unshift([
-          "KEY",
-          "加工NO",
-          "注文NO",
-          "名前１",
-          "名前２",
-          "SKU（商品CD）",
-          "商品名",
-          "カラー",
-          "サイズ",
-          "発行枚数",
-          "テキスト１（刺繍１）",
-          "テキスト２（刺繍１）",
-          "テキスト３（刺繍１）",
-          "位置（刺繍１）",
-          "カラー（刺繍１）",
-          "フォント（刺繍１）",
-          "テキスト１（刺繍２）",
-          "テキスト２（刺繍２）",
-          "テキスト３（刺繍２）",
-          "位置（刺繍２）",
-          "カラー（刺繍２）",
-          "フォント（刺繍２）",
-          "テキスト１（刺繍３）",
-          "テキスト２（刺繍３）",
-          "テキスト３（刺繍３）",
-          "位置（刺繍３）",
-          "カラー（刺繍３）",
-          "フォント（刺繍３）",
-          "納期・備考",
-        ]);
+        const luHeader = [...embHeader]; // 丈上げも同じヘッダー使う
+        const outputData = [luHeader, ...LstLengthUp];
+        const csvContent = outputData.map(row => row.map(col => {
+          const safeStr = col == null ? "" : String(col).replace(/"/g, '""');
+          return safeStr.includes(",") || safeStr.includes('"') || safeStr.includes("\n") ? `"${safeStr}"` : safeStr;
+        }).join(",")).join("\r\n");
 
-        const fileName = strLengthUpFilePath + LstLengthUp[1][2] + ".csv";
-
-        const csvContent = LstLengthUp.map((row) =>
-          row
-            .map((col) => {
-              const safeStr =
-                col == null ? "" : String(col).replace(/"/g, '""');
-              return safeStr.includes(",") ||
-                safeStr.includes('"') ||
-                safeStr.includes("\n")
-                ? `"${safeStr}"`
-                : safeStr;
-            })
-            .join(","),
-        ).join("\r\n");
-
-        // MS932（Shift_JIS）でBlob作成して保存
-        const blob = Utilities.newBlob(
-          "",
-          MimeType.CSV,
-          fileName,
-        ).setDataFromString(csvContent, "MS932");
-
+        const blob = Utilities.newBlob("").setDataFromString(csvContent, "MS932");
+        blob.setName(luFileName);
+        blob.setContentType(MimeType.CSV);
         const file = DriveApp.createFile(blob);
-        const url = file.getUrl();
-
-        showDownloadDialogLength("丈上加工明細", url);
+        showDownloadDialogLength("丈上加工明細", file.getUrl());
       }
+
     } else {
       const errMsg = `ロジザード出荷予定作成に失敗しました。\nERROR_CODE: ${retVal?.ERROR_CODE}\nレスポンス内容: ${JSON.stringify(retVal, null, 2)}`;
       Logger.log(errMsg);
@@ -1223,6 +1313,7 @@ WHERE TransactionLine.Item IN (16923,16924,29915) AND Transaction.Id = `;
   }
 }
 
+// ネーム加工用のダウンロードリンクを表示する関数
 function showDownloadDialogName(title, downloadUrl) {
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
@@ -1241,6 +1332,19 @@ function showDownloadDialogName(title, downloadUrl) {
   } catch (err) {
     Logger.log("セルへの書き込みにも失敗しました: " + err.message);
   }
+}
+// ロゴ加工用のダウンロードリンクを表示する関数
+function showDownloadDialogLogo(title, downloadUrl) {
+  try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    const rangeName = `CSVロゴ加工_${sheet.getName()}`;
+    const namedRange = SpreadsheetApp.getActiveSpreadsheet().getRangeByName(rangeName);
+    if (namedRange) {
+      namedRange.setFormula(`=HYPERLINK("${downloadUrl}", "${title} をダウンロード")`);
+    } else {
+      Logger.log(`警告: 名前付き範囲 '${rangeName}' が見つかりません。`);
+    }
+  } catch (e) { Logger.log("ロゴ書き込み失敗: " + e.message); }
 }
 
 function showDownloadDialogLength(title, downloadUrl) {
@@ -1265,7 +1369,7 @@ function showDownloadDialogLength(title, downloadUrl) {
 
 /**
  * PHP側のAPIを叩いて採番結果をもらってくる関数
- * 必ず他の関数の外側に独立させて書きなさい！
+ * 本番環境用は遠藤さんに確認してからURLとトークンをセット
  */
 function callProcessingApi(payload) {
   Logger.log("🚀 PHP API呼び出し開始: " + JSON.stringify(payload));
@@ -1279,7 +1383,7 @@ function callProcessingApi(payload) {
   // // 3. トークン（config.phpに書いてあったあの文字列ね！）
   // const token = "NMMQDnZlaTQGGi7oHLeb6VtJ6qwEdvVxWJF6QzJw";
 
-  const tunnelUrl = "https://annie-relax-officer-foreign.trycloudflare.com";
+  const tunnelUrl = "https://marks-palace-jpg-den.trycloudflare.com";
   const apiUrl = tunnelUrl + "/api/processing/special-shipment";
   const token = "ここにSanctumトークン";
 
@@ -1315,7 +1419,7 @@ function callProcessingApi(payload) {
       return null;
     }
   } catch (e) {
-    Logger.log("❌ 通信そのものに失敗したわよ: " + e.message);
+    Logger.log("❌ 通信そのものに失敗: " + e.message);
     return null;
   }
 }
