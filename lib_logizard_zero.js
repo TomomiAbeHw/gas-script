@@ -22,6 +22,8 @@ const strLoginURL = "/login/login/keylogin";
 const strArrivalOrderURL="/arrival/arrival/addplan";
 //出荷予定登録(通販)
 const strShipOrderURL = "/ship/mailorder/addorder";
+// 出荷予定登録(卸)
+const strShipOrderWholesaleURL = "/ship/wholesale/addorder";
 
 const strGetTodayURL = "/common/common/gettoday";
 const strGetShipURL = "/ship/mailordersearch/getshiplist";
@@ -283,7 +285,12 @@ function SendArrivalOrder_Bulk(postData, cookie) {
 
 // #出荷予定登録(通)
 function SendShipOrderBulk(postData, cookies) {
-  const url = strLogizardURL.replace(/\/$/, "") + strShipOrderURL; 
+  // const url = strLogizardURL.replace(/\/$/, "") + strShipOrderURL;
+  const url = strLogizardURL.replace(/\/$/, "") + strShipOrderWholesaleURL;
+  // ★ここに入れる！！
+  Logger.log("■■■ 出荷登録（卸） ■■■");
+  Logger.log("URL: " + url);
+  Logger.log("BODY: " + JSON.stringify(postData, null, 2));
   Logger.log("送信先URL: " + url);
 
   // クッキー（オプション）をヘッダーに追加（通常は認証ヘッダーを使う）
